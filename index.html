@@ -528,12 +528,12 @@ async function init(){
 try{db=await new Promise((yes,no)=>{let r=indexedDB.open(key,1);r.onupgradeneeded=()=>r.result.createObjectStore('base');r.onsuccess=()=>yes(r.result);r.onerror=no})
 data=await new Promise((yes,no)=>{let r=db.transaction('base').objectStore('base').get('all');r.onsuccess=()=>yes(r.result||data);r.onerror=no});mode='db'}
 catch{try{data=JSON.parse(localStorage.getItem(key))||data;localStorage.setItem(key,JSON.stringify(data));mode='local'}catch{$('#warning').hidden=false}}
-render()}
+render();cloudReady=true;cloudSchedule()}
 async function commit(next,msg='Salvo com sucesso'){
 try{if(mode==='db')await new Promise((yes,no)=>{let t=db.transaction('base','readwrite');t.oncomplete=yes;t.onabort=no;t.objectStore('base').put(next,'all')})
 else if(mode==='local')localStorage.setItem(key,JSON.stringify(next))}
 catch{alert('Não foi possível salvar. Confira o espaço livre do aparelho.');return}
-data=next;dlg.close();go(page,get('stores',market)?market:'');toast(mode==='memory'?'Dados temporários. Faça um backup.':msg)}
+data=next;dlg.close();go(page,get('stores',market)?market:'');toast(mode==='memory'?'Dados temporários. Faça um backup.':msg);cloudSchedule()}
 function go(i,m=''){page=i;market=m;query='';render();scrollTo(0,0)}
 function options(g,id){return sorted(g).map(x=>`<option value="${x.id}" ${x.id===id?'selected':''}>${esc(x.name)}</option>`).join('')}
 function render(){
@@ -786,12 +786,12 @@ else lotStage(1)
 form.onkeydown=e=>{if(e.key==='Enter'&&e.target.tagName==='INPUT'&&$('#stage')&&stepNumber<3){e.preventDefault();if(stepNumber===1)nextMarket();else if(!$('#manualPanel').hidden)nextManual()}}
 }
 function aboutApp(){
- modal('Sobre o aplicativo',`<div class="aboutCard">${icon('cal')}<strong>No Prazo</strong><small>Versão 28</small><p>Criado por um promotor, para promotores.</p></div>
+ modal('Sobre o aplicativo',`<div class="aboutCard">${icon('cal')}<strong>No Prazo</strong><small>Versão 29</small><p>Criado por um promotor, para promotores.</p></div>
  <div class="licenseCard"><small>Licenciado para</small><strong>${esc(holder.name)}</strong><span>${esc(holder.company)}</span><span class="code">Licença nº ${esc(holder.license)}</span></div>
  <div class="aboutBy"><small>Desenvolvido por</small><b>Gustavo Silva de Oliveira</b></div>
  <p>Controle validades e gere relatórios completos por loja.</p>
  <p>Dados salvos neste navegador. Faça backup antes de atualizar ou trocar de celular.</p>
- <button type="button" class="soft" onclick="backup()">${icon('save')} Backup e restauração</button>`)
+ <button type="button" class="soft" onclick="backup()">${icon('save')} Backup e restauração</button><button type="button" class="soft" onclick="cloudSettings()">${icon('save')} Backup automático no GitHub</button>`)
 }
 function backup(){modal('Cópia de segurança',`<p>Os dados ficam neste navegador. Exporte uma cópia com as fotos antes de limpar o navegador, mudar de arquivo ou trocar de celular.</p><p>${data.stores.length} mercados · ${data.items.length} produtos · ${data.lots.length} registros</p><button type="button" class="primary" onclick="downloadData()">${icon('save')} Exportar backup</button><label class="soft line">Restaurar backup<input type="file" hidden accept=".json,application/json" onchange="restore(this)"></label>`)}
 function downloadData(){let a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(data)],{type:'application/json'}));a.download='No-Prazo-'+today()+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),30000)}
@@ -979,6 +979,126 @@ function savePDF(){
 async function sendPDF(){
  try{await navigator.share({files:[reportFile]})}catch(e){if(e.name!=='AbortError')$('#pdfNote').textContent='Baixe o PDF e anexe como documento no WhatsApp.'}
 }
+
+// GitHub cloud backup: credential and status are kept on this device, not in data.
+const cloudRepo='https://api.github.com/repos/Demoonsz/No-prazo',cloudPath=cloudRepo+'/contents/backup.json',cloudKey='noprazo-cloud-v1',cloudTokenKey='noprazo-github-token-v1';
+let cloudBusy=false,cloudMessage='',cloudRetry=0,cloudReady=false,cloudSessionToken='';
+const cloudState=()=>{try{return JSON.parse(localStorage.getItem(cloudKey)||'{}')}catch{return {}}};
+const cloudToken=()=>{try{return cloudSessionToken||localStorage.getItem(cloudTokenKey)||''}catch{return cloudSessionToken}};
+function cloudSet(patch){localStorage.setItem(cloudKey,JSON.stringify({...cloudState(),...patch}));}
+const cloudHosted=()=>location.protocol==='https:'&&location.hostname==='demoonsz.github.io'&&location.pathname.toLowerCase().startsWith('/no-prazo/');
+const cloudEmpty=d=>!d.stores.length&&!d.items.length&&!d.lots.length;
+const cloudDate=s=>s?new Date(s).toLocaleString('pt-BR'):'Ainda não realizado';
+function cloudProject(d){
+ const out={stores:[],items:[],lots:[]};const str=(x,k,required=false)=>{if(x[k]==null&&!required)return;if(typeof x[k]!=='string'||(required&&!x[k].trim()))throw Error('Cópia inválida');return x[k]};
+ for(const g of ['stores','items','lots']){
+  if(!Array.isArray(d?.[g]))throw Error('Cópia inválida');
+  const ids=new Set();
+  for(const x of d[g]){
+   if(!x||typeof x.id!=='string'||!/^[a-z0-9]+$/.test(x.id)||ids.has(x.id))throw Error('Identificador inválido');ids.add(x.id);
+   const y={id:x.id};
+   if(g==='lots'){
+    for(const k of ['store','item','date'])y[k]=str(x,k,true);
+    if(!/^\d{4}-\d{2}-\d{2}$/.test(y.date)||new Date(y.date).toISOString().slice(0,10)!==y.date||!Number.isSafeInteger(x.qty)||x.qty<1)throw Error('Validade ou quantidade inválida');
+    if(x.createdOn!=null){y.createdOn=str(x,'createdOn');if(new Date(y.createdOn).toISOString().slice(0,10)!==y.createdOn)throw Error('Data de cadastro inválida')}
+    y.qty=x.qty;y.approx=!!x.approx;
+   }else{
+    y.name=str(x,'name',true);
+    for(const k of g==='stores'?['branch']:['catalogKey','brand','segment','line','weight','photo']){let v=str(x,k);if(v!==undefined)y[k]=v}
+    if(y.photo&&!/^data:image\/jpeg;base64,[a-zA-Z0-9+/=]+$/.test(y.photo))throw Error('Foto personalizada inválida');
+   }
+   out[g].push(y);
+  }
+ }
+ const items=new Set(out.items.map(x=>x.id)),stores=new Set(out.stores.map(x=>x.id));
+ if(out.lots.some(x=>!items.has(x.item)||!stores.has(x.store)))throw Error('Cópia com vínculos inválidos');
+ return out;
+}
+async function cloudHash(d){const bytes=new TextEncoder().encode(JSON.stringify(cloudProject(d)));const hash=await crypto.subtle.digest('SHA-256',bytes);return Array.from(new Uint8Array(hash),b=>b.toString(16).padStart(2,'0')).join('')}
+function cloudEncode(s){const a=new TextEncoder().encode(s);let chunks=[];for(let i=0;i<a.length;i+=16384)chunks.push(String.fromCharCode(...a.subarray(i,i+16384)));return btoa(chunks.join(''))}
+function cloudDecode(s){return new TextDecoder().decode(Uint8Array.from(atob(s.replace(/\s/g,'')),c=>c.charCodeAt(0)))}
+async function cloudRequest(url,token,options={}){
+ const ac=new AbortController(),timer=setTimeout(()=>ac.abort(),45000);
+ try{const headers={Accept:'application/vnd.github+json',...(token?{Authorization:'Bearer '+token}:{}),...(options.body?{'Content-Type':'application/json'}:{})};return await fetch(url,{...options,headers,signal:ac.signal,cache:'no-store'})}
+ finally{clearTimeout(timer)}
+}
+function cloudHttpError(r){
+ if(r.status===401||r.status===403)return Error('Acesso negado. Confira a validade e as permissões da chave do GitHub.');
+ if(r.status===409||r.status===422)return Error('O backup mudou durante a gravação. Tente novamente; nada foi sobrescrito.');
+ if(r.status===429)return Error('Limite temporário do GitHub. Tente mais tarde.');
+ return Error('Não foi possível acessar o GitHub (HTTP '+r.status+').');
+}
+async function cloudRemote(token){
+ let r=await cloudRequest(cloudPath+'?ref=main',token);
+ if(!r.ok)throw cloudHttpError(r);
+ let info=await r.json(),encoded=info.content;
+ if(typeof info.sha!=='string'||!/^[0-9a-f]{40}$/.test(info.sha)||info.type!=='file')throw Error('Arquivo de backup não reconhecido.');
+ if(info.size>20000000)throw Error('Backup muito grande. Baixe o arquivo pelo repositório.');
+ if(info.encoding!=='base64'||!encoded){r=await cloudRequest(cloudRepo+'/git/blobs/'+info.sha,token);if(!r.ok)throw cloudHttpError(r);let blob=await r.json();if(blob.encoding!=='base64')throw Error('Formato remoto inválido.');encoded=blob.content}
+ const parsed=JSON.parse(cloudDecode(encoded));const d=cloudProject(parsed);
+ return {sha:info.sha,data:d,digest:await cloudHash(d),savedAt:parsed.savedAt||null};
+}
+function cloudStatus(){let el=$('#cloudStatus');if(!el)return;let st=cloudState();el.textContent=cloudBusy?'Conectando ao GitHub…':cloudMessage||(st.lastError||(!cloudToken()?'Backup automático desativado.':st.lastCheck?'Última verificação: '+cloudDate(st.lastCheck):'Aguardando primeira sincronização.'));
+ let date=$('#cloudLast');if(date)date.textContent='Último envio: '+cloudDate(st.lastUpload);
+ let buttons=document.querySelectorAll('[data-cloud-action]');buttons.forEach(b=>b.disabled=cloudBusy);
+}
+function cloudSettings(){
+ let token=cloudToken(),enabled=!!token;
+ modal('Backup no GitHub',`<div class="choice">${icon('save')} Backup automático<small id="cloudStatus"></small><small id="cloudLast"></small></div>
+ <p>Um único arquivo <b>backup.json</b> no repositório público. A sincronização envia nomes de lojas, produtos, datas, quantidades e fotos personalizadas. O Git mantém o histórico das versões anteriores.</p>
+ ${!cloudHosted()?'<p>Abra o aplicativo publicado no GitHub Pages para ativar o envio.</p>':enabled?`<button type="button" class="primary" data-cloud-action onclick="cloudSync(true)">Sincronizar agora</button><button type="button" class="soft" data-cloud-action onclick="cloudRestore()">Restaurar do GitHub</button><button type="button" class="link" data-cloud-action onclick="cloudDisable()">Desativar e remover chave</button>`:`<p>Crie uma chave de acesso de escopo limitado (fine-grained) apenas para No-prazo, permissão Contents: Read and write. Escolha uma validade. A chave dá permissão de escrita ao repositório inteiro. Nunca a compartilhe. Se optar por lembrá-la, outros aplicativos hospedados no mesmo domínio podem acessar esse armazenamento.</p><a class="link" href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener noreferrer">Criar chave no GitHub</a><label>Chave do GitHub<input type="password" id="cloudInput" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="github_pat_…"></label><label class="check"><input type="checkbox" id="cloudRemember">Lembrar chave neste navegador para sincronizar ao abrir o app diariamente.</label><label class="check"><input type="checkbox" id="cloudConsent">Autorizo publicar meus registros neste repositório público.</label><button type="button" class="primary" data-cloud-action onclick="cloudEnable()">Ativar backup automático</button><button type="button" class="soft" data-cloud-action onclick="cloudRestore()">Restaurar do GitHub</button>`}
+ <button type="button" class="link" onclick="backup()">Voltar ao backup manual</button>`);cloudStatus();
+}
+async function cloudEnable(){
+ if(!cloudHosted())return alert('Abra o aplicativo pelo endereço oficial.');
+ let token=$('#cloudInput')?.value.trim();
+ if(!/^github_pat_[A-Za-z0-9_]+$/.test(token||''))return alert('Use uma chave fine-grained iniciada por github_pat_.');
+ if(!$('#cloudConsent')?.checked)return alert('Confirme que o arquivo e seu histórico serão públicos.');
+ try{cloudSessionToken=token;if($('#cloudRemember')?.checked)localStorage.setItem(cloudTokenKey,token);else localStorage.removeItem(cloudTokenKey);cloudSet({lastDay:null,lastError:'',enabledAt:new Date().toISOString()});cloudMessage='Backup automático ativado.';cloudSettings();await cloudSync(true)}
+ catch{alert('Não foi possível armazenar a chave neste navegador.')}
+}
+function cloudDisable(){if(!confirm('Desativar o envio automático e remover a chave deste navegador? O arquivo remoto permanecerá no GitHub.'))return;localStorage.removeItem(cloudTokenKey);cloudSessionToken='';cloudMessage='Backup automático desativado.';cloudSettings()}
+async function cloudSync(manual=false){
+ const token=cloudToken(),st=cloudState();
+ if(!cloudHosted()||!token||!cloudReady||cloudBusy)return;
+ if(!manual&&((st.lastDay===today()&&(st.lastUpload||cloudEmpty(data)))||Date.now()<cloudRetry||!navigator.onLine))return;
+ if(mode==='memory'){cloudMessage='Os dados locais estão temporários. Faça um backup manual primeiro.';cloudStatus();return}
+ cloudBusy=true;cloudMessage='';cloudStatus();
+ try{
+  const local=cloudProject(data),digest=await cloudHash(local),remote=await cloudRemote(token);
+  if(digest===remote.digest){
+   cloudSet({sha:remote.sha,lastDigest:digest,lastDay:today(),lastCheck:new Date().toISOString(),lastError:'',...(remote.savedAt?{lastUpload:remote.savedAt}:{})});
+   cloudMessage='Backup atualizado; nenhuma alteração para enviar.';if(manual)toast(cloudMessage);return;
+  }
+  if(cloudEmpty(local)&&!cloudEmpty(remote.data))throw Error('Existe um backup no GitHub. Restaure a cópia antes de enviar novos dados.');
+  if(st.sha!==remote.sha&&(!cloudEmpty(remote.data)||st.sha))throw Error('O backup remoto é diferente. Por segurança, restaure a cópia ou faça um backup manual antes de decidir.');
+  const savedAt=new Date().toISOString(),json=JSON.stringify({...local,savedAt});
+  if(new TextEncoder().encode(json).length>20000000)throw Error('Cópia muito grande para sincronização. Exporte o backup manual.');
+  const r=await cloudRequest(cloudPath,token,{method:'PUT',body:JSON.stringify({message:'Atualiza backup No Prazo',content:cloudEncode(json),sha:remote.sha,branch:'main'})});
+  if(!r.ok)throw cloudHttpError(r);
+  const result=await r.json();if(!result.content?.sha)throw Error('Envio sem confirmação. Verifique novamente.');
+  cloudSet({sha:result.content.sha,lastDigest:digest,lastDay:today(),lastCheck:savedAt,lastUpload:savedAt,lastError:''});
+  cloudMessage='Backup sincronizado com sucesso!';if(manual)toast(cloudMessage);
+ }catch(e){cloudRetry=Date.now()+60000;cloudMessage=e.name==='AbortError'?'Conexão demorou demais. Tente novamente.':e.message;try{cloudSet({lastError:cloudMessage})}catch{}if(manual)toast(cloudMessage)}
+ finally{cloudBusy=false;cloudStatus()}
+}
+async function cloudRestore(){
+ if(!cloudHosted()||cloudBusy)return;
+ cloudBusy=true;cloudMessage='';cloudStatus();
+ try{
+  const remote=await cloudRemote(cloudToken());
+  if(cloudEmpty(remote.data)){cloudMessage='Ainda não há registros no backup remoto.';toast(cloudMessage);return}
+  if(!confirm('Restaurar '+remote.data.lots.length+' registros do GitHub? Isso substitui os dados locais. Exporte um backup manual antes, se quiser preservá-los.'))return;
+  await commit(remote.data,'Backup do GitHub restaurado');
+  if(data!==remote.data||mode==='memory')throw Error('Não foi possível salvar a cópia neste navegador.');
+  cloudSet({sha:remote.sha,lastDigest:remote.digest,lastCheck:new Date().toISOString(),lastDay:today(),lastError:'',...(remote.savedAt?{lastUpload:remote.savedAt}:{})});
+  cloudMessage='Backup restaurado.';toast(cloudMessage);
+ }catch(e){cloudMessage=e.name==='AbortError'?'Conexão demorou demais.':e.message;toast(cloudMessage)}
+ finally{cloudBusy=false;cloudStatus()}
+}
+function cloudSchedule(){if(cloudReady&&cloudHosted())setTimeout(()=>cloudSync(false),1500)}
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')cloudSchedule()});
+window.addEventListener('online',cloudSchedule);
 
 init()
 </script></html>
